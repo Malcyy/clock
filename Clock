@@ -1,0 +1,849 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <!-- 适配 iPhone 刘海屏/灵动岛全屏显示 -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <!-- iOS Safari PWA 全屏元标签：添加到主屏幕后隐藏地址栏 -->
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="待机时钟">
+    <meta name="theme-color" content="#000000">
+    <title>iOS 待机显示时钟</title>
+    <!-- 引入 Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* 全局基础设置：纯黑 OLED 背景与苹果原生字体栈 */
+        :root {
+            --clock-color: #FFFFFF;
+            --clock-opacity: 1;
+        }
+
+        * {
+            -webkit-tap-highlight-color: transparent;
+            box-sizing: border-box;
+        }
+
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            background-color: #000000;
+            color: #FFFFFF;
+            overflow: hidden;
+            user-select: none;
+            -webkit-user-select: none;
+            font-family: -apple-system, "SF Pro Rounded", "SF Pro Display", BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+        }
+
+        /* 等宽数字，防止秒数和分钟跳动导致排版抖动 */
+        .tabular-nums {
+            font-variant-numeric: tabular-nums;
+            font-feature-settings: "tnum" 1;
+        }
+
+        /* 防烧屏平滑微位移容器 */
+        #clock-shift-wrapper {
+            transition: transform 2.5s cubic-bezier(0.25, 0.1, 0.25, 1), opacity 0.35s ease;
+            will-change: transform, opacity;
+        }
+
+        /* 表盘 1：圆润大字 (Float) */
+        .style-float .time-main {
+            font-family: "SF Pro Rounded", -apple-system, BlinkMacSystemFont, sans-serif;
+            font-weight: 800;
+            letter-spacing: -0.04em;
+            line-height: 0.95;
+            font-size: clamp(4.8rem, 23vw, 22rem);
+        }
+        .style-float.has-seconds .time-main {
+            font-size: clamp(3.6rem, 17.5vw, 17rem);
+        }
+
+        /* 表盘 2：现代极简 (Modern) */
+        .style-modern .time-main {
+            font-family: "SF Pro Display", -apple-system, BlinkMacSystemFont, sans-serif;
+            font-weight: 200;
+            letter-spacing: 0.02em;
+            line-height: 1;
+            font-size: clamp(4.5rem, 21vw, 20rem);
+        }
+        .style-modern.has-seconds .time-main {
+            font-size: clamp(3.4rem, 16vw, 15.5rem);
+        }
+
+        /* 表盘 3：经典翻页 (Flip) */
+        .flip-group {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: clamp(0.6rem, 2vw, 1.8rem);
+        }
+        .flip-card {
+            position: relative;
+            background: linear-gradient(180deg, #1a1a1d 0%, #121214 49.5%, #0d0d0f 50.5%, #161618 100%);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: clamp(1rem, 2.8vw, 2.2rem);
+            padding: clamp(0.8rem, 2.5vw, 2.2rem) clamp(1.1rem, 3.2vw, 3rem);
+            box-shadow: 0 12px 35px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            min-width: clamp(5.8rem, 23vw, 21rem);
+        }
+        .has-seconds .flip-card {
+            min-width: clamp(4.4rem, 18vw, 16rem);
+            padding: clamp(0.6rem, 2vw, 1.8rem) clamp(0.8rem, 2.2vw, 2.2rem);
+        }
+        /* 翻页卡片中间分割线 */
+        .flip-card::after {
+            content: "";
+            position: absolute;
+            left: 0;
+            right: 0;
+            top: 50%;
+            height: 2px;
+            background: rgba(0, 0, 0, 0.85);
+            box-shadow: 0 1px 0 rgba(255, 255, 255, 0.05);
+            transform: translateY(-50%);
+            pointer-events: none;
+        }
+        .flip-digits {
+            font-weight: 700;
+            line-height: 1;
+            letter-spacing: -0.02em;
+            font-size: clamp(4rem, 19vw, 18rem);
+        }
+        .has-seconds .flip-digits {
+            font-size: clamp(3rem, 14vw, 13.5rem);
+        }
+
+        /* 表盘 4：霓虹渐变 (Glow) */
+        .style-glow .time-main {
+            font-family: "SF Pro Display", -apple-system, BlinkMacSystemFont, sans-serif;
+            font-weight: 700;
+            letter-spacing: -0.03em;
+            line-height: 0.98;
+            font-size: clamp(4.8rem, 22vw, 21rem);
+            text-shadow: 0 0 28px color-mix(in srgb, var(--clock-color) 55%, transparent),
+                         0 0 65px color-mix(in srgb, var(--clock-color) 28%, transparent);
+        }
+        .style-glow.has-seconds .time-main {
+            font-size: clamp(3.6rem, 17vw, 16rem);
+        }
+
+        /* 冒号轻微呼吸动画 */
+        @keyframes colonPulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.35; }
+        }
+        .colon-blink {
+            animation: colonPulse 2s ease-in-out infinite;
+        }
+
+        /* iOS 液态毛玻璃控制面板 */
+        .glass-panel {
+            background: rgba(24, 24, 27, 0.72);
+            backdrop-filter: blur(28px) saturate(180%);
+            -webkit-backdrop-filter: blur(28px) saturate(180%);
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            box-shadow: 0 20px 50px rgba(0, 0, 0, 0.85);
+            transition: transform 0.38s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.3s ease;
+        }
+        .glass-panel.panel-hidden {
+            transform: translateY(120%);
+            opacity: 0;
+            pointer-events: none;
+        }
+
+        /* 自定义滑块样式（iOS 风格） */
+        input[type="range"].ios-slider {
+            -webkit-appearance: none;
+            appearance: none;
+            height: 6px;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.2);
+            outline: none;
+        }
+        input[type="range"].ios-slider::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 22px;
+            height: 22px;
+            border-radius: 50%;
+            background: #FFFFFF;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+            cursor: pointer;
+        }
+
+        /* 隐藏滚动条但保留滚动能力（适配横屏较矮的手机） */
+        .no-scrollbar::-webkit-scrollbar {
+            display: none;
+        }
+        .no-scrollbar {
+            -ms-overflow-style: none;
+            scrollbar-width: none;
+        }
+    </style>
+</head>
+<body class="bg-black text-white w-screen h-screen overflow-hidden relative">
+
+    <!-- 顶部轻提示（替代 alert） -->
+    <div id="toast" class="fixed top-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-zinc-900/90 border border-white/15 text-xs sm:text-sm text-white/90 backdrop-blur-xl shadow-lg opacity-0 pointer-events-none transition-opacity duration-300 whitespace-nowrap">
+        提示信息
+    </div>
+
+    <!-- 主时钟舞台（点击任意空白处呼出/隐藏控制面板） -->
+    <main id="clock-stage" class="w-full h-full flex items-center justify-center p-4 cursor-pointer">
+        <div id="clock-shift-wrapper" class="flex flex-col items-center justify-center text-center w-full max-w-full">
+            <!-- 中文日期与星期 -->
+            <div id="date-display" class="mb-2 sm:mb-4 text-base sm:text-xl md:text-2xl font-medium tracking-wide opacity-80 transition-all duration-300">
+                <!-- JS 动态填充 -->
+            </div>
+
+            <!-- 时间显示主体 -->
+            <div id="time-container" class="flex items-baseline justify-center tabular-nums transition-colors duration-300">
+                <!-- JS 根据当前表盘样式动态渲染 -->
+            </div>
+
+            <!-- 12小时制 上午/下午 标签 -->
+            <div id="ampm-badge" class="hidden mt-2 text-sm sm:text-lg font-semibold tracking-widest uppercase opacity-70">
+                上午
+            </div>
+        </div>
+    </main>
+
+    <!-- 底部 iOS 毛玻璃控制面板（默认隐藏，点击屏幕呼出，3.5秒无操作自动隐藏） -->
+    <section id="control-panel" class="glass-panel panel-hidden fixed bottom-4 left-1/2 -translate-x-1/2 z-40 w-[94vw] max-w-2xl max-h-[76vh] overflow-y-auto no-scrollbar rounded-3xl p-4 sm:p-5 text-sm">
+        
+        <!-- 面板顶部标题与快捷按钮 -->
+        <div class="flex items-center justify-between gap-2 pb-3 mb-3 border-b border-white/10">
+            <div class="flex items-center gap-2">
+                <span class="font-semibold text-white/95 text-base">待机显示设置</span>
+                <span id="wakelock-status-badge" class="text-[11px] px-2 py-0.5 rounded-full bg-white/10 text-white/70">
+                    防休眠：未开启
+                </span>
+            </div>
+            <div class="flex items-center gap-2">
+                <!-- 一键夜间红光 -->
+                <button id="btn-night-red" type="button" class="px-3 py-1.5 rounded-full text-xs font-medium bg-red-500/20 text-red-400 border border-red-500/30 hover:bg-red-500/30 active:scale-95 transition">
+                    夜间红光
+                </button>
+                <!-- 全屏按钮 -->
+                <button id="btn-fullscreen" type="button" class="px-3 py-1.5 rounded-full text-xs font-medium bg-white/10 text-white/90 hover:bg-white/20 active:scale-95 transition">
+                    全屏
+                </button>
+            </div>
+        </div>
+
+        <!-- 1. 表盘样式切换 -->
+        <div class="mb-4">
+            <div class="text-xs text-white/50 mb-2">表盘样式</div>
+            <div class="grid grid-cols-4 gap-2" id="style-selector">
+                <button data-style="float" class="style-btn py-2 px-2 rounded-2xl text-xs sm:text-sm font-medium bg-white/10 text-white/80 hover:bg-white/20 transition">圆润大字</button>
+                <button data-style="modern" class="style-btn py-2 px-2 rounded-2xl text-xs sm:text-sm font-medium bg-white/10 text-white/80 hover:bg-white/20 transition">现代极简</button>
+                <button data-style="flip" class="style-btn py-2 px-2 rounded-2xl text-xs sm:text-sm font-medium bg-white/10 text-white/80 hover:bg-white/20 transition">经典翻页</button>
+                <button data-style="glow" class="style-btn py-2 px-2 rounded-2xl text-xs sm:text-sm font-medium bg-white/10 text-white/80 hover:bg-white/20 transition">霓虹渐变</button>
+            </div>
+        </div>
+
+        <!-- 2. 字体颜色（8种 iOS 预设 + 自定义取色器） -->
+        <div class="mb-4">
+            <div class="flex items-center justify-between mb-2">
+                <span class="text-xs text-white/50">字体颜色</span>
+                <span id="color-name-label" class="text-xs text-white/70">纯白</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2.5" id="color-swatches">
+                <!-- 预设颜色圆点由 JS 渲染 -->
+                <!-- 自定义取色器 -->
+                <label class="relative w-7 h-7 rounded-full border border-white/30 overflow-hidden cursor-pointer flex items-center justify-center bg-gradient-to-tr from-pink-500 via-amber-400 to-cyan-400 hover:scale-110 transition" title="自定义颜色">
+                    <input id="custom-color-input" type="color" class="opacity-0 absolute inset-0 w-full h-full cursor-pointer">
+                    <span class="text-[10px] font-bold text-black/80 pointer-events-none">+</span>
+                </label>
+            </div>
+        </div>
+
+        <!-- 3. 亮度调节（15% - 100% 透明度） -->
+        <div class="mb-4">
+            <div class="flex items-center justify-between mb-1.5">
+                <span class="text-xs text-white/50">显示亮度</span>
+                <span id="brightness-value" class="text-xs text-white/80 tabular-nums">100%</span>
+            </div>
+            <input id="brightness-slider" type="range" min="15" max="100" value="100" class="ios-slider w-full">
+        </div>
+
+        <!-- 4. 功能开关网格 -->
+        <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
+            <button id="toggle-24h" type="button" class="toggle-chip flex items-center justify-between px-3 py-2.5 rounded-2xl bg-white/10 hover:bg-white/15 transition">
+                <span class="text-xs text-white/85">24 小时制</span>
+                <span class="status-dot w-2.5 h-2.5 rounded-full bg-emerald-400"></span>
+            </button>
+            <button id="toggle-seconds" type="button" class="toggle-chip flex items-center justify-between px-3 py-2.5 rounded-2xl bg-white/10 hover:bg-white/15 transition">
+                <span class="text-xs text-white/85">显示秒数</span>
+                <span class="status-dot w-2.5 h-2.5 rounded-full bg-white/25"></span>
+            </button>
+            <button id="toggle-date" type="button" class="toggle-chip flex items-center justify-between px-3 py-2.5 rounded-2xl bg-white/10 hover:bg-white/15 transition">
+                <span class="text-xs text-white/85">日期星期</span>
+                <span class="status-dot w-2.5 h-2.5 rounded-full bg-emerald-400"></span>
+            </button>
+            <button id="toggle-burnin" type="button" class="toggle-chip flex items-center justify-between px-3 py-2.5 rounded-2xl bg-white/10 hover:bg-white/15 transition">
+                <span class="text-xs text-white/85">防烧屏位移</span>
+                <span class="status-dot w-2.5 h-2.5 rounded-full bg-emerald-400"></span>
+            </button>
+            <button id="toggle-wakelock" type="button" class="toggle-chip col-span-2 sm:col-span-2 flex items-center justify-between px-3 py-2.5 rounded-2xl bg-white/10 hover:bg-white/15 transition">
+                <span class="text-xs text-white/85">屏幕常亮（防休眠）</span>
+                <span class="status-dot w-2.5 h-2.5 rounded-full bg-emerald-400"></span>
+            </button>
+        </div>
+    </section>
+
+    <script>
+        (function () {
+            'use strict';
+
+            // ==========================================
+            // 1. 预设配色与默认配置
+            // ==========================================
+            const PRESET_COLORS = [
+                { name: '纯白', hex: '#FFFFFF' },
+                { name: '夜间红', hex: '#FF2D20' },
+                { name: '暖琥珀', hex: '#FF9F0A' },
+                { name: '沙漠钛金', hex: '#D4C5B0' },
+                { name: '薄荷绿', hex: '#30D158' },
+                { name: '天际蓝', hex: '#0A84FF' },
+                { name: '薰衣草紫', hex: '#BF5AF2' },
+                { name: '珊瑚粉', hex: '#FF375F' }
+            ];
+
+            const STORAGE_KEY = 'ios_standby_clock_config_v1';
+
+            const DEFAULT_CONFIG = {
+                style: 'float',        // float | modern | flip | glow
+                color: '#FFFFFF',
+                colorName: '纯白',
+                brightness: 100,       // 15 - 100
+                is24Hour: true,
+                showSeconds: false,
+                showDate: true,
+                burnInProtect: true,
+                wakeLockEnabled: true,
+                nightModeActive: false,
+                prevColor: '#FFFFFF',
+                prevColorName: '纯白',
+                prevBrightness: 100
+            };
+
+            let config = loadConfig();
+            let wakeLockSentinel = null;
+            let panelHideTimer = null;
+            let toastTimer = null;
+            let burnInInterval = null;
+            let isPanelVisible = false;
+            let hasUserInteracted = false;
+
+            // DOM 引用
+            const clockStage = document.getElementById('clock-stage');
+            const shiftWrapper = document.getElementById('clock-shift-wrapper');
+            const dateDisplay = document.getElementById('date-display');
+            const timeContainer = document.getElementById('time-container');
+            const ampmBadge = document.getElementById('ampm-badge');
+            const controlPanel = document.getElementById('control-panel');
+            const toastEl = document.getElementById('toast');
+
+            const wakeLockBadge = document.getElementById('wakelock-status-badge');
+            const btnNightRed = document.getElementById('btn-night-red');
+            const btnFullscreen = document.getElementById('btn-fullscreen');
+            const colorSwatchesEl = document.getElementById('color-swatches');
+            const colorNameLabel = document.getElementById('color-name-label');
+            const customColorInput = document.getElementById('custom-color-input');
+            const brightnessSlider = document.getElementById('brightness-slider');
+            const brightnessValue = document.getElementById('brightness-value');
+
+            const btn24h = document.getElementById('toggle-24h');
+            const btnSeconds = document.getElementById('toggle-seconds');
+            const btnDate = document.getElementById('toggle-date');
+            const btnBurnIn = document.getElementById('toggle-burnin');
+            const btnWakeLock = document.getElementById('toggle-wakelock');
+
+            // ==========================================
+            // 2. 本地存储读写（带容错处理）
+            // ==========================================
+            function loadConfig() {
+                try {
+                    const saved = localStorage.getItem(STORAGE_KEY);
+                    if (saved) {
+                        return Object.assign({}, DEFAULT_CONFIG, JSON.parse(saved));
+                    }
+                } catch (e) {
+                    console.warn('读取本地配置失败，使用默认配置', e);
+                }
+                return Object.assign({}, DEFAULT_CONFIG);
+            }
+
+            function saveConfig() {
+                try {
+                    localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
+                } catch (e) {
+                    console.warn('保存配置失败', e);
+                }
+            }
+
+            // ==========================================
+            // 3. 顶部轻提示 Toast
+            // ==========================================
+            function showToast(message) {
+                toastEl.textContent = message;
+                toastEl.classList.remove('opacity-0');
+                toastEl.classList.add('opacity-100');
+                clearTimeout(toastTimer);
+                toastTimer = setTimeout(() => {
+                    toastEl.classList.remove('opacity-100');
+                    toastEl.classList.add('opacity-0');
+                }, 2200);
+            }
+
+            // ==========================================
+            // 4. 时钟渲染与实时更新
+            // ==========================================
+            const WEEKDAYS = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+
+            function padZero(num) {
+                return num < 10 ? '0' + num : String(num);
+            }
+
+            /**
+             * 根据当前表盘样式和秒数开关，构建对应的 DOM 结构
+             */
+            function buildClockLayout() {
+                shiftWrapper.classList.remove('style-float', 'style-modern', 'style-flip', 'style-glow', 'has-seconds');
+                shiftWrapper.classList.add(`style-${config.style}`);
+                if (config.showSeconds) {
+                    shiftWrapper.classList.add('has-seconds');
+                }
+
+                if (config.style === 'flip') {
+                    // 经典翻页卡片布局
+                    let html = `
+                        <div class="flip-group">
+                            <div class="flip-card"><span id="el-hours" class="flip-digits">00</span></div>
+                            <div class="flip-card"><span id="el-minutes" class="flip-digits">00</span></div>
+                    `;
+                    if (config.showSeconds) {
+                        html += `<div class="flip-card"><span id="el-seconds" class="flip-digits">00</span></div>`;
+                    }
+                    html += `</div>`;
+                    timeContainer.innerHTML = html;
+                } else {
+                    // 圆润大字 / 现代极简 / 霓虹渐变 布局
+                    let html = `
+                        <div class="time-main flex items-baseline justify-center">
+                            <span id="el-hours">00</span>
+                            <span class="colon-blink mx-[0.04em]">:</span>
+                            <span id="el-minutes">00</span>
+                    `;
+                    if (config.showSeconds) {
+                        html += `
+                            <span class="colon-blink mx-[0.04em]">:</span>
+                            <span id="el-seconds">00</span>
+                        `;
+                    }
+                    html += `</div>`;
+                    timeContainer.innerHTML = html;
+                }
+
+                updateTime();
+            }
+
+            /**
+             * 刷新时间与中文日期
+             */
+            function updateTime() {
+                const now = new Date();
+                let hours = now.getHours();
+                const minutes = now.getMinutes();
+                const seconds = now.getSeconds();
+
+                // 12/24 小时制处理
+                if (!config.is24Hour) {
+                    const isPM = hours >= 12;
+                    ampmBadge.textContent = isPM ? '下午 PM' : '上午 AM';
+                    ampmBadge.classList.remove('hidden');
+                    hours = hours % 12;
+                    if (hours === 0) hours = 12;
+                } else {
+                    ampmBadge.classList.add('hidden');
+                }
+
+                const elHours = document.getElementById('el-hours');
+                const elMinutes = document.getElementById('el-minutes');
+                const elSeconds = document.getElementById('el-seconds');
+
+                if (elHours) elHours.textContent = padZero(hours);
+                if (elMinutes) elMinutes.textContent = padZero(minutes);
+                if (elSeconds) elSeconds.textContent = padZero(seconds);
+
+                // 中文日期与星期
+                if (config.showDate) {
+                    const month = now.getMonth() + 1;
+                    const day = now.getDate();
+                    const weekday = WEEKDAYS[now.getDay()];
+                    dateDisplay.textContent = `${month}月${day}日 ${weekday}`;
+                    dateDisplay.classList.remove('hidden');
+                } else {
+                    dateDisplay.classList.add('hidden');
+                }
+            }
+
+            // ==========================================
+            // 5. 视觉样式应用（颜色、亮度）
+            // ==========================================
+            function applyVisualSettings() {
+                document.documentElement.style.setProperty('--clock-color', config.color);
+                timeContainer.style.color = config.color;
+                dateDisplay.style.color = config.color;
+                ampmBadge.style.color = config.color;
+
+                // 亮度通过整体透明度实现（纯黑背景下降低透明度即降低发光亮度）
+                shiftWrapper.style.opacity = (config.brightness / 100).toFixed(2);
+
+                // 同步 UI 控件显示
+                colorNameLabel.textContent = config.colorName;
+                customColorInput.value = config.color;
+                brightnessSlider.value = config.brightness;
+                brightnessValue.textContent = `${config.brightness}%`;
+
+                // 夜间红光按钮高亮状态
+                if (config.nightModeActive) {
+                    btnNightRed.classList.add('bg-red-500/40', 'text-red-200', 'border-red-400');
+                } else {
+                    btnNightRed.classList.remove('bg-red-500/40', 'text-red-200', 'border-red-400');
+                }
+
+                // 表盘按钮高亮
+                document.querySelectorAll('.style-btn').forEach(btn => {
+                    const active = btn.dataset.style === config.style;
+                    btn.classList.toggle('bg-white', active);
+                    btn.classList.toggle('text-black', active);
+                    btn.classList.toggle('bg-white/10', !active);
+                    btn.classList.toggle('text-white/80', !active);
+                });
+
+                // 颜色圆点高亮
+                document.querySelectorAll('.swatch-btn').forEach(btn => {
+                    const active = btn.dataset.hex.toUpperCase() === config.color.toUpperCase();
+                    btn.classList.toggle('ring-2', active);
+                    btn.classList.toggle('ring-white', active);
+                    btn.classList.toggle('ring-offset-2', active);
+                    btn.classList.toggle('ring-offset-zinc-900', active);
+                });
+
+                // 开关指示点状态
+                setToggleChipState(btn24h, config.is24Hour);
+                setToggleChipState(btnSeconds, config.showSeconds);
+                setToggleChipState(btnDate, config.showDate);
+                setToggleChipState(btnBurnIn, config.burnInProtect);
+                setToggleChipState(btnWakeLock, config.wakeLockEnabled);
+            }
+
+            function setToggleChipState(buttonEl, isActive) {
+                const dot = buttonEl.querySelector('.status-dot');
+                if (!dot) return;
+                dot.classList.toggle('bg-emerald-400', isActive);
+                dot.classList.toggle('bg-white/25', !isActive);
+            }
+
+            // ==========================================
+            // 6. OLED 防烧屏平滑微位移（每 60 秒）
+            // ==========================================
+            function startBurnInProtection() {
+                stopBurnInProtection();
+                if (!config.burnInProtect) {
+                    shiftWrapper.style.transform = 'translate3d(0px, 0px, 0)';
+                    return;
+                }
+                burnInInterval = setInterval(() => {
+                    // X 轴 ±12px，Y 轴 ±8px 范围内随机平滑平移
+                    const offsetX = Math.round((Math.random() * 24) - 12);
+                    const offsetY = Math.round((Math.random() * 16) - 8);
+                    shiftWrapper.style.transform = `translate3d(${offsetX}px, ${offsetY}px, 0)`;
+                }, 60000);
+            }
+
+            function stopBurnInProtection() {
+                if (burnInInterval) {
+                    clearInterval(burnInInterval);
+                    burnInInterval = null;
+                }
+            }
+
+            // ==========================================
+            // 7. 屏幕防休眠（Screen Wake Lock API）
+            // ==========================================
+            function updateWakeLockBadge(stateText, isGood) {
+                wakeLockBadge.textContent = `防休眠：${stateText}`;
+                wakeLockBadge.classList.remove('bg-emerald-500/20', 'text-emerald-300', 'bg-white/10', 'text-white/70', 'bg-amber-500/20', 'text-amber-300');
+                if (isGood === true) {
+                    wakeLockBadge.classList.add('bg-emerald-500/20', 'text-emerald-300');
+                } else if (isGood === 'warn') {
+                    wakeLockBadge.classList.add('bg-amber-500/20', 'text-amber-300');
+                } else {
+                    wakeLockBadge.classList.add('bg-white/10', 'text-white/70');
+                }
+            }
+
+            async function requestWakeLock(silent = false) {
+                if (!('wakeLock' in navigator)) {
+                    updateWakeLockBadge('浏览器不支持', 'warn');
+                    if (!silent) showToast('当前浏览器不支持防休眠，请在系统设置中关闭自动锁定');
+                    return;
+                }
+                if (!config.wakeLockEnabled) {
+                    releaseWakeLock();
+                    return;
+                }
+                try {
+                    wakeLockSentinel = await navigator.wakeLock.request('screen');
+                    updateWakeLockBadge('已开启', true);
+                    if (!silent) showToast('屏幕常亮（防休眠）已开启');
+
+                    wakeLockSentinel.addEventListener('release', () => {
+                        if (!config.wakeLockEnabled) {
+                            updateWakeLockBadge('未开启', false);
+                        }
+                    });
+                } catch (err) {
+                    updateWakeLockBadge('待激活', 'warn');
+                    if (!silent) showToast('防休眠申请失败，请保持页面在前台');
+                }
+            }
+
+            async function releaseWakeLock() {
+                if (wakeLockSentinel) {
+                    try {
+                        await wakeLockSentinel.release();
+                    } catch (e) {
+                        // 忽略已释放错误
+                    }
+                    wakeLockSentinel = null;
+                }
+                updateWakeLockBadge('未开启', false);
+            }
+
+            // 页面从后台切回时自动重新申请防休眠
+            document.addEventListener('visibilitychange', () => {
+                if (document.visibilityState === 'visible' && config.wakeLockEnabled) {
+                    requestWakeLock(true);
+                }
+            });
+
+            // ==========================================
+            // 8. 极简交互：控制面板显示与 3.5 秒自动隐藏
+            // ==========================================
+            function showPanel() {
+                isPanelVisible = true;
+                controlPanel.classList.remove('panel-hidden');
+                resetPanelHideTimer();
+            }
+
+            function hidePanel() {
+                isPanelVisible = false;
+                controlPanel.classList.add('panel-hidden');
+                clearTimeout(panelHideTimer);
+            }
+
+            function resetPanelHideTimer() {
+                clearTimeout(panelHideTimer);
+                panelHideTimer = setTimeout(() => {
+                    hidePanel();
+                }, 3500);
+            }
+
+            // 点击时钟舞台：呼出或立即隐藏面板；首次交互自动激活防休眠
+            clockStage.addEventListener('click', () => {
+                if (!hasUserInteracted) {
+                    hasUserInteracted = true;
+                    if (config.wakeLockEnabled && !wakeLockSentinel) {
+                        requestWakeLock(true);
+                    }
+                }
+                if (isPanelVisible) {
+                    hidePanel();
+                } else {
+                    showPanel();
+                }
+            });
+
+            // 在控制面板内任意操作时，重置 3.5 秒自动隐藏计时器
+            ['click', 'touchstart', 'input', 'pointerdown'].forEach(evt => {
+                controlPanel.addEventListener(evt, (e) => {
+                    e.stopPropagation();
+                    resetPanelHideTimer();
+                }, { passive: true });
+            });
+
+            // ==========================================
+            // 9. 初始化颜色预设与绑定所有事件
+            // ==========================================
+            function initColorSwatches() {
+                const customLabel = colorSwatchesEl.querySelector('label');
+                PRESET_COLORS.forEach(item => {
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.dataset.hex = item.hex;
+                    btn.title = item.name;
+                    btn.className = 'swatch-btn w-7 h-7 rounded-full border border-white/20 transition hover:scale-110 active:scale-95';
+                    btn.style.backgroundColor = item.hex;
+                    btn.addEventListener('click', () => {
+                        config.color = item.hex;
+                        config.colorName = item.name;
+                        config.nightModeActive = false;
+                        saveConfig();
+                        applyVisualSettings();
+                    });
+                    colorSwatchesEl.insertBefore(btn, customLabel);
+                });
+            }
+
+            // 表盘切换
+            document.querySelectorAll('.style-btn').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    config.style = btn.dataset.style;
+                    saveConfig();
+                    buildClockLayout();
+                    applyVisualSettings();
+                });
+            });
+
+            // 自定义取色器
+            customColorInput.addEventListener('input', (e) => {
+                config.color = e.target.value;
+                config.colorName = '自定义';
+                config.nightModeActive = false;
+                saveConfig();
+                applyVisualSettings();
+            });
+
+            // 亮度滑块
+            brightnessSlider.addEventListener('input', (e) => {
+                config.brightness = parseInt(e.target.value, 10);
+                saveConfig();
+                applyVisualSettings();
+            });
+
+            // 一键夜间红光
+            btnNightRed.addEventListener('click', () => {
+                if (!config.nightModeActive) {
+                    config.prevColor = config.color;
+                    config.prevColorName = config.colorName;
+                    config.prevBrightness = config.brightness;
+                    config.color = '#FF2D20';
+                    config.colorName = '夜间红';
+                    config.brightness = 38;
+                    config.nightModeActive = true;
+                    showToast('已开启夜间红光模式');
+                } else {
+                    config.color = config.prevColor || '#FFFFFF';
+                    config.colorName = config.prevColorName || '纯白';
+                    config.brightness = config.prevBrightness || 100;
+                    config.nightModeActive = false;
+                    showToast('已退出夜间红光模式');
+                }
+                saveConfig();
+                applyVisualSettings();
+            });
+
+            // 全屏按钮
+            btnFullscreen.addEventListener('click', async () => {
+                try {
+                    if (!document.fullscreenElement && !document.webkitFullscreenElement) {
+                        const docEl = document.documentElement;
+                        if (docEl.requestFullscreen) {
+                            await docEl.requestFullscreen();
+                        } else if (docEl.webkitRequestFullscreen) {
+                            await docEl.webkitRequestFullscreen();
+                        } else {
+                            showToast('iPhone 请点击 Safari 分享 → 添加到主屏幕实现真全屏');
+                            return;
+                        }
+                        btnFullscreen.textContent = '退出全屏';
+                    } else {
+                        if (document.exitFullscreen) {
+                            await document.exitFullscreen();
+                        } else if (document.webkitExitFullscreen) {
+                            await document.webkitExitFullscreen();
+                        }
+                        btnFullscreen.textContent = '全屏';
+                    }
+                } catch (err) {
+                    showToast('iOS Safari 建议“添加到主屏幕”获得无边框全屏体验');
+                }
+            });
+
+            // 24/12 小时制
+            btn24h.addEventListener('click', () => {
+                config.is24Hour = !config.is24Hour;
+                saveConfig();
+                updateTime();
+                applyVisualSettings();
+            });
+
+            // 显示/隐藏秒数
+            btnSeconds.addEventListener('click', () => {
+                config.showSeconds = !config.showSeconds;
+                saveConfig();
+                buildClockLayout();
+                applyVisualSettings();
+            });
+
+            // 显示/隐藏日期星期
+            btnDate.addEventListener('click', () => {
+                config.showDate = !config.showDate;
+                saveConfig();
+                updateTime();
+                applyVisualSettings();
+            });
+
+            // 防烧屏开关
+            btnBurnIn.addEventListener('click', () => {
+                config.burnInProtect = !config.burnInProtect;
+                saveConfig();
+                startBurnInProtection();
+                applyVisualSettings();
+                showToast(config.burnInProtect ? '已开启 OLED 防烧屏微位移' : '已关闭防烧屏微位移');
+            });
+
+            // 防休眠开关
+            btnWakeLock.addEventListener('click', () => {
+                config.wakeLockEnabled = !config.wakeLockEnabled;
+                saveConfig();
+                applyVisualSettings();
+                if (config.wakeLockEnabled) {
+                    requestWakeLock(false);
+                } else {
+                    releaseWakeLock();
+                    showToast('已关闭屏幕防休眠');
+                }
+            });
+
+            // ==========================================
+            // 10. 启动应用
+            // ==========================================
+            initColorSwatches();
+            buildClockLayout();
+            applyVisualSettings();
+            startBurnInProtection();
+
+            // 尝试在加载时静默申请防休眠（部分浏览器需首次点击后生效）
+            if (config.wakeLockEnabled) {
+                requestWakeLock(true);
+            } else {
+                updateWakeLockBadge('未开启', false);
+            }
+
+            // 每 250ms 刷新一次时间，确保秒数切换精准无延迟
+            setInterval(updateTime, 250);
+        })();
+    </script>
+</body>
+</html>
